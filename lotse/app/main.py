@@ -42,18 +42,13 @@ class GuidanceAPI(FastAPI):
     async def evaluate_actions(self, manager=get_connection_manager()):
         try:
             retract = self.lotse_engine.suggestions_to_retract()
-            print(f"got suggestions to retract: {retract}")
             for suggestion in retract:
-                print('hi')
                 suggestion.interaction = 'retract'
                 suggestion.action.retract(app.lotse_engine.current_state, app.lotse_engine.last_delta, suggestion)
                 await manager.broadcast(suggestion)
 
-            print('generating suggestions')
             suggestions = self.lotse_engine.generate_suggestions()
-            print(f"got new suggestions to broadcast: {suggestions}")
             for suggestion in suggestions:
-                print(suggestion)
                 await manager.broadcast(suggestion)
         except:
             logging.exception("Could not evaluate actions")
@@ -61,17 +56,12 @@ class GuidanceAPI(FastAPI):
     # every two seconds, evaluate all conditional actions and potentially generate new suggestions
     async def evaluate_actions_continuously(self):
         while True:
-            print('-----------------------------------------------------')
-            print('generating next update')
-
-            # broadcast new guidance
             await self.evaluate_actions()
             await asyncio.sleep(self.guidance_loop_timeout)
 
     # every 30 seconds, evaluate all strategies
     async def evaluate_strategies_continously(self):
         while True:
-            print('updating strategies periodically')
             self.evaluate_strategies()
             await asyncio.sleep(self.inference_loop_timeout)
 

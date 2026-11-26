@@ -48,7 +48,6 @@ class LotseEngine:
         state_vector_rick = Rickle(state, deep=True, load_lambda=True, path=state_path)
         state_vector: ContextVector = rickler.from_rickle(state_vector_rick, ContextVector)
         state_vector.initialize()
-        print(state_vector.__dict__)
 
         self.current_state = state_vector
         self.last_delta = None
@@ -65,25 +64,25 @@ class LotseEngine:
                 self.conditional_actions.append(action)
         return self.conditional_actions
 
-    def get_applicable_actions(self):
+    def get_applicable_actions(self, withdrawn=None):
         actions = []
         for action in self.conditional_actions:
             if action.is_applicable(self.current_state, self.last_delta):
+                if withdrawn and action in withdrawn:
+                    continue
                 actions.append(action)
                 action.suggested = True
+            elif withdrawn:
+                withdrawn.discard(action)
         return actions
 
-    def generate_suggestions(self) -> List[SuggestionModel]:
-        actions = self.get_applicable_actions()
-        print(f'got {len(actions)} actions to apply in the current context')
+    def generate_suggestions(self, withdrawn=None) -> List[SuggestionModel]:
+        actions = self.get_applicable_actions(withdrawn)
         if len(actions) > 0:
             actions = self.meta_strategy.filter_actions(actions, self.current_state)
-            print(f'got {len(actions)} actions remain after meta strategy filtering.')
         new_suggestions = [action.generate_suggestions(self.current_state) for action in actions]
         new_suggestions = list(filter(lambda s: s is not None, new_suggestions))
-        print(f'obtained {len(new_suggestions)} new suggestions')
         self.suggestions.extend(new_suggestions)
-        print(f'total suggestions: {len(self.suggestions)}')
         return new_suggestions
 
     def suggestions_to_retract(self) -> List[SuggestionModel]:

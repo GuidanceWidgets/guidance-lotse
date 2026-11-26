@@ -104,8 +104,6 @@ class ConditionalGuidanceAction:
             print("did not get enough suggestion content, return none")
             return None
 
-        print('generating new sugg')
-        print(content, title, desc)
         content = SuggestionContent(action_id=self.metadata.get('action_id', ''), value=content)
         suggestion = Suggestion(title=title,
                                 description=desc,

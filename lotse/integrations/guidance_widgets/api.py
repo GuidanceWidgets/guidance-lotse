@@ -12,6 +12,7 @@ from .backend import PlaygroundConfigError, PlaygroundSessionExpired
 from .contracts import (
     FeedbackRequest,
     GuidanceResult,
+    RecoveryRequest,
     PlaygroundPreset,
     PlaygroundRunRequest,
     PlaygroundRunResult,
@@ -44,6 +45,11 @@ def get_guidance(
     )
 
 
+@router.delete("/{session_id}/suggestions/{suggestion_id}", response_model=GuidanceResult)
+def revoke_suggestion(session_id: str, suggestion_id: str, request: Request, level: Optional[str] = None):
+    return request.app.state.guidance_backend.revoke(session_id, suggestion_id, _parse_level(level))
+
+
 @router.post(
     "/{session_id}/guidance/feedback",
     response_model=GuidanceResult,
@@ -58,6 +64,22 @@ def submit_feedback(
             session_id,
             feedback,
         )
+    except FeedbackConflict as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+
+
+@router.post("/{session_id}/guidance/recovery", response_model=GuidanceResult)
+def prepare_recovery(session_id: str, payload: RecoveryRequest, request: Request):
+    try:
+        return request.app.state.guidance_backend.prepare_recovery(session_id, payload)
+    except FeedbackConflict as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+
+
+@router.post("/{session_id}/guidance/recovery/feedback", response_model=GuidanceResult)
+def submit_recovery_feedback(session_id: str, feedback: FeedbackRequest, request: Request):
+    try:
+        return request.app.state.guidance_backend.submit_recovery_feedback(session_id, feedback)
     except FeedbackConflict as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
 
@@ -115,7 +137,7 @@ def create_app(
             if allowed_origins is None
             else allowed_origins
         ),
-        allow_methods=["GET", "POST", "PUT"],
+        allow_methods=["GET", "POST", "PUT", "DELETE"],
         allow_headers=["Content-Type"],
     )
     instance.include_router(router)

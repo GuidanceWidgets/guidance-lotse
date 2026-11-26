@@ -13,10 +13,9 @@ class ConnectionManager:
         self.connections.append(websocket)
 
     async def broadcast(self, message: BaseModel):
-        print("Serializing message to JSON: ", message.json(exclude={'action'}))
+        payload = message.json(exclude={'action'})
         for connection in self.connections:
-            # if connection is not websocket:
-            await connection.send_text(message.json(exclude={'action'}))
+            await connection.send_text(payload)
 
     async def disconnect(self, websocket: WebSocket):
         try:

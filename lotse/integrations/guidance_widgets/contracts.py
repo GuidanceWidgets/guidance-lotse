@@ -13,8 +13,6 @@ if PYDANTIC_V2:
 else:
     from pydantic import root_validator
 
-# Define the state used in guidance widgets.
-GuidanceStateValue = Literal["past", "present", "problem", "future"]
 # Define the guidance levels used in guidance widgets.
 GuidanceLevelValue = Literal[0, 1, 2, 3]
 # Use union to choose either a fixed level or an adaptive level for guidance widgets.
@@ -138,10 +136,10 @@ class GuidanceAction(BaseModel):
 
 class GuidanceCandidate(ContractModel):
     candidate_id: str = Field(alias="candidateId", min_length=1)
+    suggestion_id: Optional[str] = Field(default=None, alias="suggestionId")
     strategy_id: str = Field(alias="strategyId", min_length=1)
     guidance_topic_id: str = Field(alias="guidanceTopicId", min_length=1)
     based_on_state_revision: int = Field(alias="basedOnStateRevision", ge=0)
-    state: GuidanceStateValue
     priority: float = 0
     level: Optional[GuidanceLevelValue] = None
     max_level: Optional[GuidanceLevelValue] = Field(
@@ -170,7 +168,6 @@ class GuidanceSet(ContractModel):
     set_id: str = Field(alias="setId", min_length=1)
     strategy_id: str = Field(alias="strategyId", min_length=1)
     guidance_topic_id: str = Field(alias="guidanceTopicId", min_length=1)
-    state: GuidanceStateValue
     effective_level: GuidanceLevelValue = Field(alias="effectiveLevel")
     target_widget_ids: List[str] = Field(alias="targetWidgetIds")
     enabled_action_kinds: List[str] = Field(alias="enabledActionKinds")
@@ -181,6 +178,12 @@ class GuidanceResult(ContractModel):
     based_on_state_revision: int = Field(alias="basedOnStateRevision", ge=0)
     decision: Optional[PolicyDecision] = None
     sets: List[GuidanceSet] = Field(default_factory=list)
+    withdrawn_suggestion_ids: List[str] = Field(default_factory=list, alias="withdrawnSuggestionIds")
+
+
+class RecoveryRequest(ContractModel):
+    candidate_id: str = Field(alias="candidateId", min_length=1)
+    based_on_state_revision: int = Field(alias="basedOnStateRevision", ge=0)
 
 
 class FeedbackRequest(ContractModel):

@@ -16,6 +16,7 @@ from .contracts import (
     FeedbackRequest,
     GuidanceCandidate,
     GuidanceResult,
+    RecoveryRequest,
     SessionState,
     StateSnapshot,
 )
@@ -63,6 +64,7 @@ class PlaygroundConfigError(ValueError):
 class PresentedGuidance:
     suggestion: Any
     candidate: GuidanceCandidate
+    had_widget_inputs: bool
 
 
 @dataclass
@@ -71,7 +73,9 @@ class GuidanceSession:
     state: Optional[SessionState] = None
     context: Optional[Dict[str, Any]] = None
     presented: Dict[str, PresentedGuidance] = field(default_factory=dict)
+    history: Dict[str, PresentedGuidance] = field(default_factory=dict)
     feedback_events: Dict[str, FeedbackRequest] = field(default_factory=dict)
+    withdrawn_actions: set = field(default_factory=set)
     lock: RLock = field(default_factory=RLock)
 
 
@@ -136,6 +140,13 @@ class GuidanceWidgetBackend:
                 applicationContext=snapshot.application_context,
             )
             context = build_context(snapshot, revision, observed_at)
+            previous = session.state
+            if previous and (
+                previous.widgets != state.widgets
+                or previous.interaction_sequence != state.interaction_sequence
+                or previous.application_context != state.application_context
+            ):
+                session.withdrawn_actions.clear()
 
             session.engine.last_delta = build_delta(session.context, context)
             apply_context(session.engine, context)
@@ -155,8 +166,22 @@ class GuidanceWidgetBackend:
         with session.lock:
             if session.state is None:
                 return build_result([], 0, requested_level, self.top_n)
-            self._evaluate(session)
-            return self._current_result(session, requested_level)
+            retracted = session.engine.suggestions_to_retract()
+            self._retract(session.engine, retracted)
+            if session.withdrawn_actions:
+                session.engine.generate_suggestions(session.withdrawn_actions)
+            else:
+                session.engine.generate_suggestions()
+            return self._current_result(session, requested_level, retracted)
+
+    def revoke(self, session_id: str, suggestion_id: str, requested_level=None) -> GuidanceResult:
+        session = self._session(session_id)
+        with session.lock:
+            matching = [item for item in session.engine.suggestions if item.suggestion.id == suggestion_id]
+            self._retract(session.engine, matching)
+            # A poll on unchanged inputs must not immediately reissue the action just withdrawn.
+            session.withdrawn_actions.update(item.action for item in matching)
+            return self._current_result(session, requested_level, matching)
 
     def submit_feedback(
         self,
@@ -191,6 +216,10 @@ class GuidanceWidgetBackend:
                     "Feedback candidate is not in the current guidance result"
                 )
             suggestion = presented.suggestion
+            if suggestion.action.should_retract(session.engine.current_state, session.engine.last_delta, suggestion):
+                self._retract(session.engine, [suggestion])
+                self._current_result(session, feedback.requested_level)
+                raise FeedbackConflict("This suggestion has expired or is no longer applicable")
 
             callback = getattr(
                 suggestion.action,
@@ -216,6 +245,69 @@ class GuidanceWidgetBackend:
                 for item in session.engine.suggestions
                 if item.suggestion.id != suggestion.suggestion.id
             ]
+            return self._current_result(session, feedback.requested_level)
+
+    def prepare_recovery(self, session_id: str, payload: RecoveryRequest) -> GuidanceResult:
+        session = self._session(session_id)
+        with session.lock:
+            if session.state is None or payload.based_on_state_revision != session.state.revision:
+                raise FeedbackConflict("The widget changed. Please try again.")
+            saved = session.history.get(payload.candidate_id)
+            if saved is None:
+                raise FeedbackConflict("This guidance is no longer available in this session.")
+            candidate = saved.candidate
+            widgets = session.context.get("widgets", {})
+            validator = getattr(saved.suggestion.action, "can_recover", None)
+            # App-only strategies can validate recovery using their original evidence.
+            # A target observed through widget history must still be present.
+            if saved.had_widget_inputs or not callable(validator):
+                if any(action.target_widget_id not in widgets for action in candidate.actions):
+                    raise FeedbackConflict("The original widget is no longer available.")
+            if callable(validator):
+                data = candidate.model_dump(by_alias=True) if hasattr(candidate, "model_dump") else candidate.dict(by_alias=True)
+                valid = validator(data, session.engine.current_state, session.engine.last_delta)
+                if valid is not True:
+                    raise FeedbackConflict(valid if isinstance(valid, str) else "This guidance is no longer applicable.")
+            elif candidate.based_on_state_revision != session.state.revision:
+                raise FeedbackConflict("This guidance does not support recovery after the widget changes.")
+            copy_candidate = getattr(candidate, "model_copy", candidate.copy)
+            fresh = copy_candidate(update={"based_on_state_revision": session.state.revision})
+            return build_result_from_candidates([fresh], session.state.revision, candidate.level or 2, self.top_n)
+
+    def submit_recovery_feedback(self, session_id: str, feedback: FeedbackRequest) -> GuidanceResult:
+        """Confirm an explicit historical decision after the frontend applies it.
+
+        Old accept/reject callbacks are not replayed: their mutable thresholds
+        describe the live recommendation loop. Reuse a source's timing-only
+        reset_after_feedback(ctx) hook without changing preference thresholds.
+        """
+        session = self._session(session_id)
+        with session.lock:
+            key = "recovery:" + feedback.event_id
+            existing = session.feedback_events.get(key)
+            if existing is not None:
+                if existing != feedback:
+                    raise FeedbackConflict("Recovery feedback event already exists.")
+                return self._current_result(session, feedback.requested_level)
+            saved = session.history.get(feedback.candidate_id)
+            if saved is None:
+                raise FeedbackConflict("This guidance is no longer available in this session.")
+            original_id = saved.suggestion.suggestion.id
+            # An older decision must not reset a newer live suggestion's action.
+            newer_active = any(
+                item.action is saved.suggestion.action and item.suggestion.id != original_id
+                for item in session.engine.suggestions
+            )
+            if not newer_active:
+                reset = getattr(saved.suggestion.action, "reset_after_feedback", None)
+                if callable(reset):
+                    reset(session.engine.current_state)
+                saved.suggestion.action.suggested = False
+            session.engine.suggestions = [
+                item for item in session.engine.suggestions
+                if item.suggestion.id != original_id
+            ]
+            session.feedback_events[key] = feedback
             return self._current_result(session, feedback.requested_level)
 
     def get_playground_preset(self, widget_id: str):
@@ -288,11 +380,6 @@ class GuidanceWidgetBackend:
         if guidance.get("widget") != widget_id:
             raise PlaygroundConfigError(
                 'metadata.guidance.widget must be "{}"'.format(widget_id),
-                normalized_entrypoint,
-            )
-        if guidance.get("state") not in ("past", "present", "problem", "future"):
-            raise PlaygroundConfigError(
-                "metadata.guidance.state must be past, present, problem, or future",
                 normalized_entrypoint,
             )
         if type(guidance.get("level")) is not int or guidance["level"] not in {0, 1, 2, 3}:
@@ -477,9 +564,7 @@ class GuidanceWidgetBackend:
                 ) from error
 
     @staticmethod
-    def _evaluate(session: GuidanceSession) -> None:
-        engine = session.engine
-        retracted = engine.suggestions_to_retract()
+    def _retract(engine, retracted) -> None:
         retracted_ids = {item.suggestion.id for item in retracted}
         for suggestion in retracted:
             suggestion.action.retract(
@@ -494,12 +579,11 @@ class GuidanceWidgetBackend:
                 if item.suggestion.id not in retracted_ids
             ]
 
-        engine.generate_suggestions()
-
     def _current_result(
         self,
         session: GuidanceSession,
         requested_level: Optional[Union[int, str]],
+        retracted=(),
     ) -> GuidanceResult:
         revision = session.state.revision if session.state else 0
         available = {}
@@ -508,6 +592,7 @@ class GuidanceWidgetBackend:
                 presented = PresentedGuidance(
                     suggestion=suggestion,
                     candidate=candidate,
+                    had_widget_inputs=bool(session.state.widgets),
                 )
                 available[candidate.candidate_id] = presented
 
@@ -517,6 +602,7 @@ class GuidanceWidgetBackend:
             requested_level,
             self.top_n,
         )
+        result.withdrawn_suggestion_ids = [item.suggestion.id for item in retracted]
         selected_ids = {
             candidate.candidate_id
             for guidance_set in result.sets
@@ -527,4 +613,6 @@ class GuidanceWidgetBackend:
             for candidate_id, presented in available.items()
             if candidate_id in selected_ids
         }
+        for candidate_id, presented in session.presented.items():
+            session.history.setdefault(candidate_id, presented)
         return result

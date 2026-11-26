@@ -15,13 +15,4 @@ The `Single Slider strategy <https://github.com/LEONL0VE/guidance-demo/blob/main
 
 For standalone setup, configuration, and the HTTP endpoints, see the `Guidance Widgets integration guide <lotse/integrations/guidance_widgets/README.md>`_. The `Lotse framework guide <documentation/lotse.rst>`_ covers native strategies, actions, and WebSockets.
 
-Development
------------
-
-With the demo configuration in the sibling ``guidance-demo`` folder, run the adapter tests from this repository in the configured Python environment.
-
-.. code-block:: sh
-
-   python -m unittest discover -s tests
-
 Based on `Lotse <https://github.com/lotse-guidance/lotse>`_ by Fabian Sperrle, Davide Ceneda, and Mennatallah El-Assady. See the `license <LICENSE>`_.

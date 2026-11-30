@@ -75,6 +75,7 @@ def build_context(
             ),
             "lastChangedAt": last_change.timestamp if last_change else None,
             "lastChangedBy": last_change.source if last_change else None,
+            "lastChangedCaller": last_change.caller if last_change else None,
             "userInteractionCount": interaction_counts.get(widget.widget_id, 0),
             "historyValues": [record.value for record in widget.data],
             "historyRecords": [
